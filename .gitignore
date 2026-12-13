@@ -1,0 +1,4 @@
+/target/
+/SavesTest/
+*.backup
+launcher.log
