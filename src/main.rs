@@ -1,4 +1,4 @@
-﻿#![windows_subsystem = "windows"]
+#![windows_subsystem = "windows"]
 
 use discord_rich_presence::{activity, DiscordIpc, DiscordIpcClient};
 use eframe::egui;
@@ -360,14 +360,8 @@ impl App {
     }
     fn credits_page(&mut self, ui: &mut egui::Ui) {
         ui.heading("Credits");
-        ui.label("Lyox Launcher is an independent launcher for compatible VIctory-based forks, including larp and LarpCity.");
+        ui.label("Lyox Launcher is an independent launcher for compatible VIctory-based forks.");
         ui.add_space(12.0);
-        ui.group(|ui| {
-            ui.label("LarpCity");
-            ui.label("Compatibility layer and runtime documentation");
-            ui.hyperlink_to("LarpCity source and project credits", "https://github.com/larpcity/larp");
-        });
-        ui.add_space(8.0);
         ui.group(|ui| {
             ui.label("Lyox");
             ui.label("Launcher project website");
@@ -426,31 +420,29 @@ impl eframe::App for App {
         self.collect_output();
         ctx.request_repaint_after(Duration::from_millis(300));
         let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = egui::Color32::from_rgb(15, 20, 32);
-        visuals.window_fill = egui::Color32::from_rgb(20, 27, 42);
-        visuals.selection.bg_fill = egui::Color32::from_rgb(96, 76, 230);
-        visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(32, 41, 60);
-        visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(52, 62, 86);
-        visuals.widgets.active.bg_fill = egui::Color32::from_rgb(86, 68, 210);
+        visuals.panel_fill = egui::Color32::from_rgb(12, 12, 19);
+        visuals.window_fill = egui::Color32::from_rgb(19, 19, 29);
+        visuals.selection.bg_fill = egui::Color32::from_rgb(120, 103, 232);
+        visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(29, 29, 42);
+        visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(48, 45, 70);
+        visuals.widgets.active.bg_fill = egui::Color32::from_rgb(109, 91, 220);
         ctx.set_visuals(visuals);
 
-        egui::TopBottomPanel::top("navigation").show(ctx, |ui| {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.heading(egui::RichText::new("LYOX").strong().color(egui::Color32::from_rgb(164, 151, 255)));
-                ui.label(egui::RichText::new("LARPCITY LAUNCHER").small().weak());
-                ui.separator();
-                for (page, label) in [(Page::Home, "Overview"), (Page::Saves, "Saves"), (Page::Graphics, "Graphics"), (Page::Discord, "Discord"), (Page::Credits, "Credits"), (Page::Settings, "Settings")] {
-                    if ui.selectable_label(self.page == page, label).clicked() { self.page = page; }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.child.is_some() { if ui.button("Stop game").clicked() { self.stop(); } }
-                    else if ui.button("Launch").clicked() { self.launch(); }
-                });
-            });
-            ui.add_space(6.0);
-        });
-        egui::CentralPanel::default().show(ctx, |ui| match self.page {
+        let accent = egui::Color32::from_rgb(169, 155, 255);
+        let muted = egui::Color32::from_rgb(137, 134, 154);
+        let mint = egui::Color32::from_rgb(131, 228, 206);
+        egui::SidePanel::left("launcher_sidebar").exact_width(202.0).resizable(false).frame(egui::Frame::none().fill(egui::Color32::from_rgb(16, 16, 24)).inner_margin(egui::Margin::same(14.0))).show(ctx, |ui| {
+            ui.add_space(8.0);
+            ui.vertical(|ui| { ui.label(egui::RichText::new("LYOX").size(17.0).strong().color(egui::Color32::WHITE)); ui.label(egui::RichText::new("LAUNCHER").size(9.0).color(muted)); });
+            ui.add_space(26.0); ui.label(egui::RichText::new("WORKSPACE").size(9.0).strong().color(muted)); ui.add_space(8.0);
+            for (page, label) in [(Page::Home,"Overview"),(Page::Saves,"Save library"),(Page::Graphics,"Graphics"),(Page::Discord,"Discord presence"),(Page::Credits,"About Lyox"),(Page::Settings,"Installation")] {
+                let selected=self.page==page; let txt=egui::RichText::new(label).size(13.0).color(if selected { egui::Color32::from_rgb(229,224,255) } else { muted });
+                if ui.add_sized([ui.available_width(),39.0],egui::SelectableLabel::new(selected,txt)).clicked(){self.page=page;} ui.add_space(3.0);
+            }
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min),|ui|{ui.label(egui::RichText::new("Lyox Launcher  |  v0.1.1").size(10.0).color(muted));ui.separator();ui.label(egui::RichText::new(if self.child.is_some(){"GAME RUNNING"}else{"LAUNCHER READY"}).size(10.0).color(if self.child.is_some(){mint}else{muted}));});
+        });        egui::TopBottomPanel::top("app_topbar").frame(egui::Frame::none().fill(egui::Color32::from_rgb(14,14,21)).inner_margin(egui::Margin {left:24.0,right:22.0,top:13.0,bottom:13.0})).show(ctx,|ui|{
+            ui.horizontal(|ui|{ui.vertical(|ui|{let (title,sub)=match self.page{Page::Home=>("Overview","Your game, one click away"),Page::Saves=>("Save library","Browse and protect your save slots"),Page::Graphics=>("Graphics","Tune your next session"),Page::Discord=>("Discord presence","Customize your profile activity"),Page::Credits=>("About Lyox","Project information and credits"),Page::Settings=>("Installation","Connect your game and runtime folders")};ui.label(egui::RichText::new(title).size(18.0).strong().color(egui::Color32::WHITE));ui.label(egui::RichText::new(sub).size(11.0).color(muted));});ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{if self.child.is_some(){if ui.add_sized([112.0,36.0],egui::Button::new(egui::RichText::new("Stop game").strong()).fill(egui::Color32::from_rgb(157,57,78))).clicked(){self.stop();}}else if ui.add_sized([112.0,36.0],egui::Button::new(egui::RichText::new("Launch").strong().color(egui::Color32::from_rgb(20,17,30))).fill(accent)).clicked(){self.launch();}ui.add_space(12.0);ui.label(egui::RichText::new(if self.child.is_some(){"RUNNING"}else{"READY"}).size(10.0).strong().color(if self.child.is_some(){mint}else{muted}));});});
+        });        egui::CentralPanel::default().show(ctx, |ui| match self.page {
             Page::Home => {
                 ui.add_space(20.0);
                 ui.heading("Your game, one click away");
@@ -505,8 +497,8 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1080.0, 740.0])
-            .with_min_inner_size([900.0, 620.0]).with_title("Lyox | VIctory Fork Launcher"),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1180.0, 780.0])
+            .with_min_inner_size([960.0, 650.0]).with_title("Lyox | VIctory Fork Launcher"),
         ..Default::default()
     };
     eframe::run_native("Lyox | VIctory Fork Launcher", options, Box::new(|_| Ok(Box::<App>::default())))
