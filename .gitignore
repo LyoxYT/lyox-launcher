@@ -1,5 +1,6 @@
 /target/
 /dist/
+/website/
 /SavesTest/
 *.backup
 launcher.log
