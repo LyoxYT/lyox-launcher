@@ -1,4 +1,4 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use discord_rich_presence::{activity, DiscordIpc, DiscordIpcClient};
 use eframe::egui;
@@ -12,10 +12,27 @@ use std::{
     thread,
     time::Duration,
 };
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[cfg(windows)]
+fn prepare_child_command(cmd: &mut Command) { cmd.creation_flags(CREATE_NO_WINDOW); }
+#[cfg(target_os = "linux")]
+fn prepare_child_command(cmd: &mut Command) { use std::os::unix::process::CommandExt; cmd.process_group(0); }
+#[cfg(not(any(windows, target_os = "linux")))]
+fn prepare_child_command(_: &mut Command) {}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" { fn kill(pid: i32, signal: i32) -> i32; }
+#[cfg(target_os = "linux")]
+fn terminate_child(child: &mut Child) -> std::io::Result<()> {
+    if unsafe { kill(-(child.id() as i32), 15) } == 0 { Ok(()) } else { child.kill() }
+}
+#[cfg(not(target_os = "linux"))]
+fn terminate_child(child: &mut Child) -> std::io::Result<()> { child.kill() }
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Config {
@@ -39,7 +56,7 @@ struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            larp_dir: String::new(), game_dir: String::new(), data_dir: String::new(),
+            larp_dir: String::new(), game_dir: String::new(), data_dir: default_data_dir(),
             profile: "series-s".into(), skip_intro: false, resolution: String::new(),
             frame_rate: String::new(), upscaler: String::new(), upscaler_mode: String::new(),
             texture_detail: String::new(), stream_budget_mb: String::new(),
@@ -68,9 +85,27 @@ struct App {
     presence_status: String,
 }
 
+#[cfg(windows)]
 fn config_path() -> PathBuf {
     std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
         .join("LyoxLauncher").join("config.json")
+}
+#[cfg(not(windows))]
+fn config_path() -> PathBuf {
+    let root = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .unwrap_or_else(std::env::temp_dir);
+    root.join("LyoxLauncher").join("config.json")
+}
+fn default_data_dir() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        let root = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share")));
+        return root.map(|path| path.join("larp").join("data").to_string_lossy().into_owned()).unwrap_or_default();
+    }
+    #[cfg(not(target_os = "linux"))]
+    { String::new() }
 }
 fn app_data_dir() -> PathBuf { config_path().parent().unwrap_or(Path::new(".")).to_path_buf() }
 fn path_exists(s: &str) -> bool { !s.trim().is_empty() && Path::new(s.trim()).exists() }
@@ -193,38 +228,50 @@ impl App {
         if !value.is_empty() && value != "default" { cmd.env(key, value); }
     }
     fn launch(&mut self) {
-        if self.child.is_some() { self.status = "LarpCity is already running".into(); return; }
+        if self.child.is_some() { self.status = "The game is already running".into(); return; }
         if !path_exists(&self.config.larp_dir) || !path_exists(&self.config.game_dir) {
-            self.status = "Choose valid LarpCity and game folders in Settings".into();
+            self.status = "Choose valid runtime and game folders in Installation".into();
             self.log(self.status.clone()); return;
         }
         let root = PathBuf::from(self.config.larp_dir.trim());
-        let exe = root.join("bin").join("larp.exe");
+        let runtime = if cfg!(target_os = "linux") { root.join("linux").join("run.sh") }
+            else { root.join("bin").join("larp.exe") };
         let game = PathBuf::from(self.config.game_dir.trim()).join("game_scarlett_master.exe");
-        if !exe.is_file() || !game.is_file() {
-            self.status = format!("Required file missing: {} or {}", exe.display(), game.display());
+        if !runtime.is_file() || !game.is_file() {
+            self.status = format!("Required file missing: {} or {}", runtime.display(), game.display());
             self.log(self.status.clone()); return;
         }
         let profile = self.config.profile.clone();
         let data = if self.config.data_dir.trim().is_empty() { String::new() }
             else { larp_data_root(&self.config.data_dir).display().to_string() };
-        let mut cmd = Command::new(&exe);
-        cmd.current_dir(&root).arg("run").arg(&game).args(["--execute", "--console", profile.as_str()])
-            .env("LARP_DATA_DIR", &data)
+        let mut cmd = if cfg!(target_os = "linux") {
+            let mut command = Command::new("bash");
+            command.current_dir(&root).arg(&runtime).arg(&game).args(["--console", profile.as_str()]);
+            command
+        } else {
+            let mut command = Command::new(&runtime);
+            command.current_dir(&root).arg("run").arg(&game).args(["--execute", "--console", profile.as_str()]);
+            command
+        };
+        cmd.env("LARP_DATA_DIR", &data)
             .env("LARP_SKIP_INTRO", if self.config.skip_intro { "1" } else { "0" })
-            .stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW);
+            .stdout(Stdio::piped()).stderr(Stdio::piped());
         Self::set_env_if_selected(&mut cmd, "LARP_RESOLUTION", &self.config.resolution);
         Self::set_env_if_selected(&mut cmd, "LARP_FRAME_RATE", &self.config.frame_rate);
         Self::set_env_if_selected(&mut cmd, "LARP_UPSCALER", &self.config.upscaler);
         Self::set_env_if_selected(&mut cmd, "LARP_UPSCALER_SCALE", &self.config.upscaler_mode);
         Self::set_env_if_selected(&mut cmd, "LARP_TEXTURE_DETAIL", &self.config.texture_detail);
         if let Ok(mb) = self.config.stream_budget_mb.trim().parse::<u32>() {
-            if (1..=1_048_576).contains(&mb) { cmd.args(["--stream-budget", &mb.to_string()]); }
+            if (1..=1_048_576).contains(&mb) {
+                if cfg!(target_os = "linux") { cmd.args(["--stream-budget", &mb.to_string()]); }
+                else { cmd.args(["--stream-budget", &mb.to_string()]); }
+            }
         }
+        if cfg!(target_os = "linux") && self.config.skip_intro { cmd.args(["--", "-skipToIIS"]); }
+        prepare_child_command(&mut cmd);
 
-        self.log(format!("Starting {} ({profile})", exe.display()));
-        if data.is_empty() { self.log("Save data root: LarpCity default (%LOCALAPPDATA%\\larp\\data)"); }
-        else {
+        self.log(format!("Starting {} ({profile})", runtime.display()));
+        if !data.is_empty() {
             self.log(format!("Save data root requested: {data}"));
             let title_data = Path::new(&data).join("7952987A");
             for name in ["saves", "storage"] {
@@ -232,15 +279,23 @@ impl App {
             }
             self.log(format!("Launcher detected {} ASAV save slot(s)", self.saves.len()));
         }
-        // Ask LarpCity to report the effective paths before launch. This helps
-        // catch a data-root mismatch without opening another console window.
-        match Command::new(&exe).current_dir(&root).arg("config").env("LARP_DATA_DIR", &data)
-            .stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW).output() {
+        let mut config_cmd = if cfg!(target_os = "linux") {
+            let mut command = Command::new("bash");
+            command.current_dir(&root).arg(&runtime).arg("--print-env").arg(&game);
+            command
+        } else {
+            let mut command = Command::new(&runtime);
+            command.current_dir(&root).arg("config");
+            command
+        };
+        config_cmd.env("LARP_DATA_DIR", &data).stdout(Stdio::piped()).stderr(Stdio::piped());
+        prepare_child_command(&mut config_cmd);
+        match config_cmd.output() {
             Ok(out) => {
-                for line in String::from_utf8_lossy(&out.stdout).lines() { self.log(format!("Larp config: {line}")); }
-                for line in String::from_utf8_lossy(&out.stderr).lines() { self.log(format!("Larp config error: {line}")); }
+                for line in String::from_utf8_lossy(&out.stdout).lines() { self.log(format!("Runtime config: {line}")); }
+                for line in String::from_utf8_lossy(&out.stderr).lines() { self.log(format!("Runtime config error: {line}")); }
             }
-            Err(e) => self.log(format!("Could not query LarpCity paths: {e}")),
+            Err(e) => self.log(format!("Could not query runtime paths: {e}")),
         }
         let (tx, rx) = mpsc::channel();
         match cmd.spawn() {
@@ -253,8 +308,8 @@ impl App {
                     let send = tx.clone();
                     thread::spawn(move || for line in BufReader::new(stderr).lines().flatten() { let _ = send.send(format!("[stderr] {line}")); });
                 }
-                self.child = Some(child); self.log_rx = rx; self.status = "LarpCity is running".into();
-                self.log("Process started; console window suppressed and output captured");
+                self.child = Some(child); self.log_rx = rx; self.status = "Game is running".into();
+                self.log("Process started; output captured by Lyox");
                 if self.config.discord_enabled { self.show_presence(); }
             }
             Err(e) => { self.status = format!("Launch failed: {e}"); self.log(self.status.clone()); }
@@ -262,11 +317,11 @@ impl App {
     }
     fn stop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            match child.kill() {
-                Ok(()) => { let _ = child.wait(); self.status = "LarpCity process stopped".into(); self.log("Stop requested; process terminated"); let _ = self.presence_tx.send(PresenceCommand::Clear); }
+            match terminate_child(&mut child) {
+                Ok(()) => { let _ = child.wait(); self.status = "Game process stopped".into(); self.log("Stop requested; game process terminated"); let _ = self.presence_tx.send(PresenceCommand::Clear); }
                 Err(e) => { self.status = format!("Stop failed: {e}"); self.child = Some(child); }
             }
-        } else { self.status = "No tracked LarpCity process is running".into(); }
+        } else { self.status = "No tracked game process is running".into(); }
     }
     fn collect_output(&mut self) {
         while let Ok(line) = self.log_rx.try_recv() { self.log(format!("LarpCity: {line}")); }
@@ -449,7 +504,7 @@ impl eframe::App for App {
                 ui.label("Launcher for VIctory-based forks such as larp and LarpCity");
                 ui.add_space(20.0);
                 ui.columns(2, |cols| {
-                    cols[0].group(|ui| { ui.label("LARPCITY PACKAGE"); ui.add_space(5.0); ui.label(if path_exists(&self.config.larp_dir) { "Ready" } else { "Choose a package in Settings" }); });
+                    cols[0].group(|ui| { ui.label("FORK PACKAGE"); ui.add_space(5.0); ui.label(if path_exists(&self.config.larp_dir) { "Ready" } else { "Choose a package in Settings" }); });
                     cols[1].group(|ui| { ui.label("GAME FILES"); ui.add_space(5.0); ui.label(if path_exists(&self.config.game_dir) { "Ready" } else { "Choose a game folder in Settings" }); });
                 });
                 ui.add_space(16.0);
@@ -477,10 +532,10 @@ impl eframe::App for App {
             Page::Settings => {
                 ui.add_space(14.0); ui.heading("Installation settings");
                 ui.label("Choose each folder once; Lyox saves each selection automatically."); ui.add_space(12.0);
-                ui.label("VIctory fork package folder");
+                ui.label(if cfg!(target_os = "linux") { "Larp Linux/Proton package folder (contains linux/run.sh)" } else { "VIctory fork package folder (contains bin\\larp.exe)" });
                 ui.horizontal(|ui| { if ui.text_edit_singleline(&mut self.config.larp_dir).changed() { self.save_config(); }
-                    if ui.button("Browse").clicked() && Self::choose_dir(&mut self.config.larp_dir, "Choose VIctory fork package folder") { self.save_config(); } });
-                ui.add_space(8.0); ui.label("Game folder (contains game_scarlett_master.exe)");
+                    if ui.button("Browse").clicked() && Self::choose_dir(&mut self.config.larp_dir, if cfg!(target_os = "linux") { "Choose Larp Linux/Proton package folder" } else { "Choose VIctory fork package folder" }) { self.save_config(); } });
+                ui.add_space(8.0); ui.label(if cfg!(target_os = "linux") { "Game folder (contains game_scarlett_master.exe; run through Proton)" } else { "Game folder (contains game_scarlett_master.exe)" });
                 ui.horizontal(|ui| { if ui.text_edit_singleline(&mut self.config.game_dir).changed() { self.save_config(); }
                     if ui.button("Browse").clicked() && Self::choose_dir(&mut self.config.game_dir, "Choose game folder") { self.save_config(); } });
                 ui.add_space(8.0); ui.label("Save data folder (contains 7952987A, or choose that folder itself)");
@@ -495,10 +550,27 @@ impl eframe::App for App {
     }
 }
 
+fn launcher_icon() -> Option<egui::IconData> {
+    use resvg::{tiny_skia, usvg};
+    const SIDE: u32 = 128;
+    let tree = usvg::Tree::from_str(include_str!("../Files/Images/Lx.svg"), &usvg::Options::default()).ok()?;
+    let mut pixmap = tiny_skia::Pixmap::new(SIDE, SIDE)?;
+    let svg_size = tree.size();
+    let scale = (SIDE as f32 / svg_size.width()).min(SIDE as f32 / svg_size.height());
+    let x = (SIDE as f32 - svg_size.width() * scale) * 0.5;
+    let y = (SIDE as f32 - svg_size.height() * scale) * 0.5;
+    let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(x, y);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    Some(egui::IconData { rgba: pixmap.data().to_vec(), width: SIDE, height: SIDE })
+}
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1180.0, 780.0])
-            .with_min_inner_size([960.0, 650.0]).with_title("Lyox | VIctory Fork Launcher"),
+        viewport: {
+            let mut viewport = egui::ViewportBuilder::default().with_inner_size([1180.0, 780.0])
+                .with_min_inner_size([960.0, 650.0]).with_title("Lyox | VIctory Fork Launcher");
+            if let Some(icon) = launcher_icon() { viewport = viewport.with_icon(icon); }
+            viewport
+        },
         ..Default::default()
     };
     eframe::run_native("Lyox | VIctory Fork Launcher", options, Box::new(|_| Ok(Box::<App>::default())))
