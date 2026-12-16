@@ -8,13 +8,13 @@ A desktop launcher for compatible VIctory-based forks, including Larp and LarpCi
 cargo build --release
 ```
 
-On Windows, the executable is `target/release/lyox-launcher.exe`. On Linux, it is `target/release/lyox-launcher`. Linux launches a compatible VIctory fork through its `linux/run.sh` wrapper and requires a configured Steam Proton or umu-launcher installation. The Linux package does not include the game, fork runtime, or Proton.
+On Windows, the executable is `target/release/lyox-launcher.exe`. On Linux, it is `target/release/lyox-launcher`. Linux launches a compatible VIctory fork through its `linux/run.sh` wrapper and requires a configured Steam Proton or umu-launcher installation. The Linux package does not include the game, fork runtime, or Proton. Run `scripts/install-linux-desktop.sh` from the project directory (or `install-linux-desktop.sh` from the release package) to register the app name and icon with your desktop dock.
 
 Choose the fork package folder and the game folder containing `game_scarlett_master.exe`. Folder selections are saved automatically in the platform's LyoxLauncher configuration directory.
 
 ## Features
 
-Current development version: **v0.2.0**.
+Current development version: **v0.2.1**.
 
 - Launch with Series S or Series X profile on Windows or Linux.
 - Optional intro movie skip through `LARP_SKIP_INTRO`.

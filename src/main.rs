@@ -38,6 +38,7 @@ fn terminate_child(child: &mut Child) -> std::io::Result<()> { child.kill() }
 struct Config {
     larp_dir: String,
     game_dir: String,
+    proton_path: String,
     #[serde(alias = "saves_dir")]
     data_dir: String,
     profile: String,
@@ -56,7 +57,7 @@ struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            larp_dir: String::new(), game_dir: String::new(), data_dir: default_data_dir(),
+            larp_dir: String::new(), game_dir: String::new(), proton_path: String::new(), data_dir: default_data_dir(),
             profile: "series-s".into(), skip_intro: false, resolution: String::new(),
             frame_rate: String::new(), upscaler: String::new(), upscaler_mode: String::new(),
             texture_detail: String::new(), stream_budget_mb: String::new(),
@@ -93,6 +94,7 @@ fn config_path() -> PathBuf {
 #[cfg(not(windows))]
 fn config_path() -> PathBuf {
     let root = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+        .filter(|path| path.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .unwrap_or_else(std::env::temp_dir);
     root.join("LyoxLauncher").join("config.json")
@@ -101,6 +103,7 @@ fn default_data_dir() -> String {
     #[cfg(target_os = "linux")]
     {
         let root = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from)
+            .filter(|path| path.is_absolute())
             .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share")));
         return root.map(|path| path.join("larp").join("data").to_string_lossy().into_owned()).unwrap_or_default();
     }
@@ -192,6 +195,48 @@ impl Drop for App {
     fn drop(&mut self) { let _ = self.presence_tx.send(PresenceCommand::Shutdown); }
 }
 impl App {
+    fn window_chrome(ctx: &egui::Context) {
+        egui::TopBottomPanel::top("window_chrome")
+            .exact_height(40.0)
+            .frame(egui::Frame::none()
+                .fill(egui::Color32::from_rgb(10, 10, 16))
+                .inner_margin(egui::Margin { left: 16.0, right: 8.0, top: 5.0, bottom: 5.0 }))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Lx").size(17.0).strong().color(egui::Color32::from_rgb(190, 178, 255)));
+                    ui.label(egui::RichText::new("Lyox Launcher").size(12.0).strong().color(egui::Color32::from_rgb(224, 222, 237)));
+
+                    let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+                    let drag_width = (ui.available_width() - 112.0).max(0.0);
+                    let (_, drag_response) = ui.allocate_exact_size(
+                        egui::vec2(drag_width, ui.available_height()),
+                        egui::Sense::click_and_drag(),
+                    );
+                    if drag_response.drag_started() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+                    if drag_response.double_clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                    }
+                    let control = |ui: &mut egui::Ui, glyph: &str, fill: egui::Color32, color: egui::Color32| {
+                        ui.add_sized([32.0, 29.0], egui::Button::new(
+                            egui::RichText::new(glyph).size(16.0).color(color),
+                        ).fill(fill).stroke(egui::Stroke::NONE))
+                    };
+                    let maximize_glyph = if maximized { "❐" } else { "□" };
+                    if control(ui, "−", egui::Color32::from_rgb(29, 29, 42), egui::Color32::from_rgb(219, 217, 233)).clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    }
+                    if control(ui, maximize_glyph, egui::Color32::from_rgb(29, 29, 42), egui::Color32::from_rgb(219, 217, 233)).clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                    }
+                    if control(ui, "×", egui::Color32::from_rgb(137, 48, 65), egui::Color32::WHITE).clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+            });
+    }
+
     fn log(&mut self, message: impl Into<String>) {
         let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
         let line = format!("[{secs}] {}", message.into());
@@ -210,19 +255,30 @@ impl App {
         };
     }
     fn refresh_saves(&mut self) {
-        let mut queue = vec![PathBuf::from(&self.config.data_dir)];
+        let selected = self.config.data_dir.trim();
+        if selected.is_empty() {
+            self.saves.clear();
+            self.selected = None;
+            return;
+        }
+        let mut queue = vec![PathBuf::from(selected)];
         let mut found = Vec::new();
         while let Some(dir) = queue.pop() {
             if let Ok(entries) = fs::read_dir(dir) {
                 for entry in entries.flatten() {
                     let path = entry.path();
-                    if path.is_dir() { queue.push(path); }
+                    // `is_dir` follows symlinks. Skipping symlinked directories
+                    // avoids loops and keeps a save scan inside the selected tree.
+                    if entry.file_type().is_ok_and(|kind| kind.is_dir()) { queue.push(path); }
                     else if path.file_name().is_some_and(|n| n == "0") && asav_summary(&path).is_some() { found.push(path); }
                 }
             }
         }
         found.sort();
         self.saves = found;
+        if self.selected.as_ref().is_some_and(|path| !self.saves.contains(path)) {
+            self.selected = None;
+        }
     }
     fn set_env_if_selected(cmd: &mut Command, key: &str, value: &str) {
         if !value.is_empty() && value != "default" { cmd.env(key, value); }
@@ -256,6 +312,9 @@ impl App {
         cmd.env("LARP_DATA_DIR", &data)
             .env("LARP_SKIP_INTRO", if self.config.skip_intro { "1" } else { "0" })
             .stdout(Stdio::piped()).stderr(Stdio::piped());
+        if cfg!(target_os = "linux") && !self.config.proton_path.trim().is_empty() {
+            cmd.env("PROTONPATH", self.config.proton_path.trim());
+        }
         Self::set_env_if_selected(&mut cmd, "LARP_RESOLUTION", &self.config.resolution);
         Self::set_env_if_selected(&mut cmd, "LARP_FRAME_RATE", &self.config.frame_rate);
         Self::set_env_if_selected(&mut cmd, "LARP_UPSCALER", &self.config.upscaler);
@@ -483,6 +542,10 @@ impl eframe::App for App {
         visuals.widgets.active.bg_fill = egui::Color32::from_rgb(109, 91, 220);
         ctx.set_visuals(visuals);
 
+        if cfg!(target_os = "linux") {
+            Self::window_chrome(ctx);
+        }
+
         let accent = egui::Color32::from_rgb(169, 155, 255);
         let muted = egui::Color32::from_rgb(137, 134, 154);
         let mint = egui::Color32::from_rgb(131, 228, 206);
@@ -494,7 +557,7 @@ impl eframe::App for App {
                 let selected=self.page==page; let txt=egui::RichText::new(label).size(13.0).color(if selected { egui::Color32::from_rgb(229,224,255) } else { muted });
                 if ui.add_sized([ui.available_width(),39.0],egui::SelectableLabel::new(selected,txt)).clicked(){self.page=page;} ui.add_space(3.0);
             }
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min),|ui|{ui.label(egui::RichText::new("Lyox Launcher  |  v0.1.1").size(10.0).color(muted));ui.separator();ui.label(egui::RichText::new(if self.child.is_some(){"GAME RUNNING"}else{"LAUNCHER READY"}).size(10.0).color(if self.child.is_some(){mint}else{muted}));});
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min),|ui|{ui.label(egui::RichText::new("Lyox Launcher  |  v0.2.1").size(10.0).color(muted));ui.separator();ui.label(egui::RichText::new(if self.child.is_some(){"GAME RUNNING"}else{"LAUNCHER READY"}).size(10.0).color(if self.child.is_some(){mint}else{muted}));});
         });        egui::TopBottomPanel::top("app_topbar").frame(egui::Frame::none().fill(egui::Color32::from_rgb(14,14,21)).inner_margin(egui::Margin {left:24.0,right:22.0,top:13.0,bottom:13.0})).show(ctx,|ui|{
             ui.horizontal(|ui|{ui.vertical(|ui|{let (title,sub)=match self.page{Page::Home=>("Overview","Your game, one click away"),Page::Saves=>("Save library","Browse and protect your save slots"),Page::Graphics=>("Graphics","Tune your next session"),Page::Discord=>("Discord presence","Customize your profile activity"),Page::Credits=>("About Lyox","Project information and credits"),Page::Settings=>("Installation","Connect your game and runtime folders")};ui.label(egui::RichText::new(title).size(18.0).strong().color(egui::Color32::WHITE));ui.label(egui::RichText::new(sub).size(11.0).color(muted));});ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{if self.child.is_some(){if ui.add_sized([112.0,36.0],egui::Button::new(egui::RichText::new("Stop game").strong()).fill(egui::Color32::from_rgb(157,57,78))).clicked(){self.stop();}}else if ui.add_sized([112.0,36.0],egui::Button::new(egui::RichText::new("Launch").strong().color(egui::Color32::from_rgb(20,17,30))).fill(accent)).clicked(){self.launch();}ui.add_space(12.0);ui.label(egui::RichText::new(if self.child.is_some(){"RUNNING"}else{"READY"}).size(10.0).strong().color(if self.child.is_some(){mint}else{muted}));});});
         });        egui::CentralPanel::default().show(ctx, |ui| match self.page {
@@ -538,6 +601,13 @@ impl eframe::App for App {
                 ui.add_space(8.0); ui.label(if cfg!(target_os = "linux") { "Game folder (contains game_scarlett_master.exe; run through Proton)" } else { "Game folder (contains game_scarlett_master.exe)" });
                 ui.horizontal(|ui| { if ui.text_edit_singleline(&mut self.config.game_dir).changed() { self.save_config(); }
                     if ui.button("Browse").clicked() && Self::choose_dir(&mut self.config.game_dir, "Choose game folder") { self.save_config(); } });
+                if cfg!(target_os = "linux") {
+                    ui.add_space(8.0);
+                    ui.label("Proton folder (contains proton; leave blank to let the runtime detect it)");
+                    ui.horizontal(|ui| { if ui.text_edit_singleline(&mut self.config.proton_path).changed() { self.save_config(); }
+                        if ui.button("Browse").clicked() && Self::choose_dir(&mut self.config.proton_path, "Choose Proton folder") { self.save_config(); } });
+                    ui.label("Install Proton Experimental or GE-Proton in Steam, or select its installation folder here.");
+                }
                 ui.add_space(8.0); ui.label("Save data folder (contains 7952987A, or choose that folder itself)");
                 ui.horizontal(|ui| { if ui.text_edit_singleline(&mut self.config.data_dir).changed() { self.save_config(); self.refresh_saves(); }
                     if ui.button("Browse").clicked() && Self::choose_dir(&mut self.config.data_dir, "Choose save data folder") { self.save_config(); self.refresh_saves(); } });
@@ -567,11 +637,14 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: {
             let mut viewport = egui::ViewportBuilder::default().with_inner_size([1180.0, 780.0])
-                .with_min_inner_size([960.0, 650.0]).with_title("Lyox | VIctory Fork Launcher");
+                .with_min_inner_size([960.0, 650.0])
+                .with_title("Lyox Launcher")
+                .with_app_id("net.lyox.Launcher")
+                .with_decorations(!cfg!(target_os = "linux"));
             if let Some(icon) = launcher_icon() { viewport = viewport.with_icon(icon); }
             viewport
         },
         ..Default::default()
     };
-    eframe::run_native("Lyox | VIctory Fork Launcher", options, Box::new(|_| Ok(Box::<App>::default())))
+    eframe::run_native("Lyox Launcher", options, Box::new(|_| Ok(Box::<App>::default())))
 }

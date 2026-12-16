@@ -36,6 +36,8 @@ jobs:
         run: |
           mkdir -p dist
           cp target/${{ matrix.target }}/release/${{ matrix.binary }} dist/
+          cp Files/Images/Lx.svg dist/lyox-launcher.svg
+          cp scripts/install-linux-desktop.sh dist/
           cat > dist/README-LINUX.txt <<'EOF'
           Lyox Launcher for Linux x86_64
 
@@ -43,6 +45,7 @@ jobs:
           and a configured Proton installation (Steam Proton or umu-launcher).
           This launcher does not include the game, fork runtime, or Proton.
           Make the binary executable if needed, then run ./lyox-launcher.
+          Run ./install-linux-desktop.sh to add Lyox to your applications menu and dock.
           EOF
           tar -czf ${{ matrix.artifact }}.tar.gz -C dist .
       - name: Package Windows binary
