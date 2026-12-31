@@ -19,6 +19,7 @@ Current development version: **v0.2.1**.
 - Launch with Series S or Series X profile on Windows or Linux.
 - Optional intro movie skip through `LARP_SKIP_INTRO`.
 - Optional Discord Rich Presence. Create a Discord application, enter its Application ID in Lyox's Discord tab, customize Details and State, then enable it. Discord desktop must be running; Lyox clears its activity when the game stops or the launcher closes.
+- Servers page (Windows): browse the public servers of [AmericasM](https://americasm.tech), a separate multiplayer program, and join one with your installed copy. Lyox does not include or download AmericasM.
 - Startup graphics: resolution, frame-rate cap, upscaler, upscaler mode, texture detail, and streaming budget.
 - Optional save data root, nested ASAV slot discovery, metadata display, and backup copies. Story payload edits are not supported because the payload is encrypted and integrity checked.
 - Linux default Larp data location follows XDG: `$XDG_DATA_HOME/larp/data` or `~/.local/share/larp/data`.
