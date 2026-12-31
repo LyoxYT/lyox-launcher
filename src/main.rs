@@ -1,5 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod servers;
+
 use discord_rich_presence::{activity, DiscordIpc, DiscordIpcClient};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
@@ -68,7 +70,7 @@ impl Default for Config {
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
-enum Page { Home, Saves, Graphics, Discord, Credits, Settings }
+enum Page { Home, Saves, Graphics, Discord, Servers, Credits, Settings }
 #[derive(Clone)]
 struct PresenceSettings { client_id: String, details: String, state: String }
 enum PresenceCommand { Show(PresenceSettings), Clear, Shutdown }
@@ -84,6 +86,7 @@ struct App {
     presence_tx: mpsc::Sender<PresenceCommand>,
     presence_rx: Receiver<String>,
     presence_status: String,
+    servers: servers::Servers,
 }
 
 #[cfg(windows)]
@@ -185,7 +188,7 @@ impl Default for App {
         let mut app = Self {
             config, page: Page::Home, status: "Ready".into(), saves: Vec::new(),
             selected: None, child: None, log_rx, logs: Vec::new(), presence_tx, presence_rx,
-            presence_status: "Presence is not connected".into(),
+            presence_status: "Presence is not connected".into(), servers: Default::default(),
         };
         app.refresh_saves();
         app
@@ -553,13 +556,14 @@ impl eframe::App for App {
             ui.add_space(8.0);
             ui.vertical(|ui| { ui.label(egui::RichText::new("LYOX").size(17.0).strong().color(egui::Color32::WHITE)); ui.label(egui::RichText::new("LAUNCHER").size(9.0).color(muted)); });
             ui.add_space(26.0); ui.label(egui::RichText::new("WORKSPACE").size(9.0).strong().color(muted)); ui.add_space(8.0);
-            for (page, label) in [(Page::Home,"Overview"),(Page::Saves,"Save library"),(Page::Graphics,"Graphics"),(Page::Discord,"Discord presence"),(Page::Credits,"About Lyox"),(Page::Settings,"Installation")] {
+            for (page, label) in [(Page::Home,"Overview"),(Page::Saves,"Save library"),(Page::Graphics,"Graphics"),(Page::Discord,"Discord presence"),(Page::Servers,"Servers"),(Page::Credits,"About Lyox"),(Page::Settings,"Installation")] {
+                if page==Page::Servers && !cfg!(windows) { continue; } // AmericasM's game client is for Windows only.
                 let selected=self.page==page; let txt=egui::RichText::new(label).size(13.0).color(if selected { egui::Color32::from_rgb(229,224,255) } else { muted });
-                if ui.add_sized([ui.available_width(),39.0],egui::SelectableLabel::new(selected,txt)).clicked(){self.page=page;} ui.add_space(3.0);
+                if ui.add_sized([ui.available_width(),39.0],egui::SelectableLabel::new(selected,txt)).clicked(){self.page=page;if page==Page::Servers{self.servers.open();}} ui.add_space(3.0);
             }
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min),|ui|{ui.label(egui::RichText::new("Lyox Launcher  |  v0.2.1").size(10.0).color(muted));ui.separator();ui.label(egui::RichText::new(if self.child.is_some(){"GAME RUNNING"}else{"LAUNCHER READY"}).size(10.0).color(if self.child.is_some(){mint}else{muted}));});
         });        egui::TopBottomPanel::top("app_topbar").frame(egui::Frame::none().fill(egui::Color32::from_rgb(14,14,21)).inner_margin(egui::Margin {left:24.0,right:22.0,top:13.0,bottom:13.0})).show(ctx,|ui|{
-            ui.horizontal(|ui|{ui.vertical(|ui|{let (title,sub)=match self.page{Page::Home=>("Overview","Your game, one click away"),Page::Saves=>("Save library","Browse and protect your save slots"),Page::Graphics=>("Graphics","Tune your next session"),Page::Discord=>("Discord presence","Customize your profile activity"),Page::Credits=>("About Lyox","Project information and credits"),Page::Settings=>("Installation","Connect your game and runtime folders")};ui.label(egui::RichText::new(title).size(18.0).strong().color(egui::Color32::WHITE));ui.label(egui::RichText::new(sub).size(11.0).color(muted));});ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{if self.child.is_some(){if ui.add_sized([112.0,36.0],egui::Button::new(egui::RichText::new("Stop game").strong()).fill(egui::Color32::from_rgb(157,57,78))).clicked(){self.stop();}}else if ui.add_sized([112.0,36.0],egui::Button::new(egui::RichText::new("Launch").strong().color(egui::Color32::from_rgb(20,17,30))).fill(accent)).clicked(){self.launch();}ui.add_space(12.0);ui.label(egui::RichText::new(if self.child.is_some(){"RUNNING"}else{"READY"}).size(10.0).strong().color(if self.child.is_some(){mint}else{muted}));});});
+            ui.horizontal(|ui|{ui.vertical(|ui|{let (title,sub)=match self.page{Page::Home=>("Overview","Your game, one click away"),Page::Saves=>("Save library","Browse and protect your save slots"),Page::Graphics=>("Graphics","Tune your next session"),Page::Discord=>("Discord presence","Customize your profile activity"),Page::Servers=>("Servers","Play with others through AmericasM"),Page::Credits=>("About Lyox","Project information and credits"),Page::Settings=>("Installation","Connect your game and runtime folders")};ui.label(egui::RichText::new(title).size(18.0).strong().color(egui::Color32::WHITE));ui.label(egui::RichText::new(sub).size(11.0).color(muted));});ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{if self.child.is_some(){if ui.add_sized([112.0,36.0],egui::Button::new(egui::RichText::new("Stop game").strong()).fill(egui::Color32::from_rgb(157,57,78))).clicked(){self.stop();}}else if ui.add_sized([112.0,36.0],egui::Button::new(egui::RichText::new("Launch").strong().color(egui::Color32::from_rgb(20,17,30))).fill(accent)).clicked(){self.launch();}ui.add_space(12.0);ui.label(egui::RichText::new(if self.child.is_some(){"RUNNING"}else{"READY"}).size(10.0).strong().color(if self.child.is_some(){mint}else{muted}));});});
         });        egui::CentralPanel::default().show(ctx, |ui| match self.page {
             Page::Home => {
                 ui.add_space(20.0);
@@ -591,6 +595,7 @@ impl eframe::App for App {
             Page::Saves => self.save_browser(ui),
             Page::Graphics => self.graphics_page(ui),
             Page::Discord => self.discord_page(ui),
+            Page::Servers => if let Some(status) = self.servers.page(ui, self.child.is_some()) { self.status = status; },
             Page::Credits => self.credits_page(ui),
             Page::Settings => {
                 ui.add_space(14.0); ui.heading("Installation settings");
